@@ -247,10 +247,13 @@ class GifOverlayApp:
 
             aspect_ratio = self.gif_frames[0].width / self.gif_frames[0].height
 
-            for i, frame in enumerate(self.gif_frames):
-                bg_copy = self.bg_image.copy()
+            bg_rgba = self.bg_image.convert("RGBA")
 
-                resized_frame = frame.resize(
+            for i, frame in enumerate(self.gif_frames):
+                bg_copy = bg_rgba.copy()
+                frame_rgba = frame.convert("RGBA")
+
+                resized_frame = frame_rgba.resize(
                     (self.overlay_width, self.overlay_height), Image.LANCZOS
                 )
 
