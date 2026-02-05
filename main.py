@@ -10,17 +10,23 @@ class GifOverlayApp:
         self.root = root
         self.root.title("GIF Overlay Tool")
 
-        self.bg_image = None
+        self.bg_original = None
+        self.bg_display = None
+        self.bg_display_w = 0
+        self.bg_display_h = 0
+        self.scale_to_original = 1.0
+
         self.loaded_gifs = []
         self.current_gif_index = -1
         self.current_frame = 0
 
         self.dragging = False
         self.resizing = False
-        self.start_x = 0
-        self.start_y = 0
-        self.start_width = 0
-        self.start_height = 0
+        self.drag_start_x = 0
+        self.drag_start_y = 0
+        self.drag_gif_x = 0
+        self.drag_gif_y = 0
+        self.resize_start_w = 0
 
         self.setup_ui()
 
@@ -77,16 +83,46 @@ class GifOverlayApp:
 
         self.gif_listbox.bind("<Delete>", lambda e: self.remove_gif())
 
+    def scale_display_to_original(self, display_coord):
+        return int(display_coord / self.scale_to_original)
+
+    def scale_original_to_display(self, original_coord):
+        return int(original_coord * self.scale_to_original)
+
     def open_bg_image(self):
         file_path = filedialog.askopenfilename(
             filetypes=[("Image files", "*.png *.jpg *.jpeg *.bmp *.gif")]
         )
         if file_path:
-            self.bg_image = Image.open(file_path)
-            self.canvas_width = self.bg_image.width
-            self.canvas_height = self.bg_image.height
-            self.canvas.config(width=self.canvas_width, height=self.canvas_height)
-            self.bg_tk = ImageTk.PhotoImage(self.bg_image)
+            self.bg_original = Image.open(file_path)
+
+            max_w, max_h = 800, 600
+            img_w, img_h = self.bg_original.width, self.bg_original.height
+
+            scale_w = max_w / img_w if img_w > max_w else 1.0
+            scale_h = max_h / img_h if img_h > max_h else 1.0
+            self.scale_to_original = min(scale_w, scale_h)
+
+            self.bg_display_w = int(img_w * self.scale_to_original)
+            self.bg_display_h = int(img_h * self.scale_to_original)
+
+            resized = self.bg_original.resize(
+                (self.bg_display_w, self.bg_display_h), Image.LANCZOS
+            )
+            self.bg_display = ImageTk.PhotoImage(resized)
+
+            self.canvas.config(width=self.bg_display_w, height=self.bg_display_h)
+
+            for gif in self.loaded_gifs:
+                gif["x"] = self.scale_original_to_display(gif.get("orig_x", gif["x"]))
+                gif["y"] = self.scale_original_to_display(gif.get("orig_y", gif["y"]))
+                gif["width"] = self.scale_original_to_display(
+                    gif.get("orig_width", gif["width"])
+                )
+                gif["height"] = int(
+                    gif["width"] * (gif["frames"][0].height / gif["frames"][0].width)
+                )
+
             self.redraw_canvas()
 
     def open_gifs(self):
@@ -107,16 +143,21 @@ class GifOverlayApp:
 
             gif_name = os.path.basename(file_path)
 
+            if self.bg_original:
+                initial_w = self.scale_original_to_display(200)
+            else:
+                initial_w = 200
+
             aspect_ratio = frames[0].width / frames[0].height
 
             gif_data = {
                 "name": gif_name,
                 "frames": frames,
                 "durations": durations,
-                "x": 100 + len(self.loaded_gifs) * 20,
-                "y": 100 + len(self.loaded_gifs) * 20,
-                "width": 200,
-                "height": int(200 / aspect_ratio),
+                "x": 50 + len(self.loaded_gifs) * 30,
+                "y": 50 + len(self.loaded_gifs) * 30,
+                "width": initial_w,
+                "height": int(initial_w / aspect_ratio),
             }
 
             self.loaded_gifs.append(gif_data)
@@ -127,11 +168,12 @@ class GifOverlayApp:
             self.current_gif_index = 0
             self.current_frame = 0
 
-        if not self.bg_image and self.loaded_gifs:
+        if not self.bg_original and self.loaded_gifs:
             first_gif = self.loaded_gifs[0]
-            self.canvas_width = first_gif["frames"][0].width
-            self.canvas_height = first_gif["frames"][0].height
-            self.canvas.config(width=self.canvas_width, height=self.canvas_height)
+            first_frame = first_gif["frames"][0]
+            self.canvas.config(
+                width=min(first_frame.width, 800), height=min(first_frame.height, 600)
+            )
 
         self.update_frame_info()
         self.redraw_canvas()
@@ -167,32 +209,23 @@ class GifOverlayApp:
             return self.loaded_gifs[self.current_gif_index]
         return None
 
-    def get_overlay_rect(self):
-        gif = self.get_current_gif()
-        if gif is None:
-            return (0, 0, 0, 0)
-        return (
-            gif["x"],
-            gif["y"],
-            gif["x"] + gif["width"],
-            gif["y"] + gif["height"],
-        )
-
     def on_mouse_down(self, event):
-        rect = self.get_overlay_rect()
-        self.start_x = event.x
-        self.start_y = event.y
-
         gif = self.get_current_gif()
         if gif is None:
             return
 
-        margin = 10
+        self.drag_start_x = event.x
+        self.drag_start_y = event.y
+        self.drag_gif_x = gif["x"]
+        self.drag_gif_y = gif["y"]
+        self.resize_start_w = gif["width"]
 
-        if abs(event.x - rect[2]) < margin and abs(event.y - rect[3]) < margin:
+        margin = 10
+        x2 = gif["x"] + gif["width"]
+        y2 = gif["y"] + gif["height"]
+
+        if abs(event.x - x2) < margin and abs(event.y - y2) < margin:
             self.resizing = True
-            self.start_width = gif["width"]
-            self.start_height = gif["height"]
         else:
             self.dragging = True
 
@@ -202,25 +235,19 @@ class GifOverlayApp:
             return
 
         if self.dragging:
-            dx = event.x - self.start_x
-            dy = event.y - self.start_y
-            gif["x"] += dx
-            gif["y"] += dy
-            self.start_x = event.x
-            self.start_y = event.y
+            dx = event.x - self.drag_start_x
+            dy = event.y - self.drag_start_y
+            gif["x"] = self.drag_gif_x + dx
+            gif["y"] = self.drag_gif_y + dy
             self.redraw_canvas()
 
         elif self.resizing:
-            dx = event.x - self.start_x
+            dx = event.x - self.drag_start_x
             aspect_ratio = gif["frames"][0].width / gif["frames"][0].height
-
-            new_width = max(10, self.start_width + dx)
+            new_width = max(10, self.resize_start_w + dx)
             new_height = int(new_width / aspect_ratio)
-
             gif["width"] = new_width
             gif["height"] = new_height
-            self.start_width = new_width
-
             self.redraw_canvas()
 
     def on_mouse_up(self, event):
@@ -230,8 +257,8 @@ class GifOverlayApp:
     def redraw_canvas(self):
         self.canvas.delete("all")
 
-        if hasattr(self, "bg_tk"):
-            self.canvas.create_image(0, 0, anchor=tk.NW, image=self.bg_tk)
+        if self.bg_display:
+            self.canvas.create_image(0, 0, anchor=tk.NW, image=self.bg_display)
 
         for i, gif_data in enumerate(self.loaded_gifs):
             if gif_data["frames"]:
@@ -249,10 +276,7 @@ class GifOverlayApp:
                 self.gif_images[i] = tk_img
 
                 self.canvas.create_image(
-                    gif_data["x"],
-                    gif_data["y"],
-                    anchor=tk.NW,
-                    image=tk_img,
+                    gif_data["x"], gif_data["y"], anchor=tk.NW, image=tk_img
                 )
 
                 if is_selected:
@@ -271,9 +295,10 @@ class GifOverlayApp:
                     dash=dash,
                 )
 
+                handle_size = 8
                 self.canvas.create_oval(
-                    gif_data["x"] + gif_data["width"] - 8,
-                    gif_data["y"] + gif_data["height"] - 8,
+                    gif_data["x"] + gif_data["width"] - handle_size,
+                    gif_data["y"] + gif_data["height"] - handle_size,
                     gif_data["x"] + gif_data["width"] + 2,
                     gif_data["y"] + gif_data["height"] + 2,
                     fill=color,
@@ -324,7 +349,7 @@ class GifOverlayApp:
                 self.redraw_canvas()
 
     def save_gif(self):
-        if not self.bg_image or not self.loaded_gifs:
+        if not self.bg_original or not self.loaded_gifs:
             messagebox.showwarning(
                 "Warning", "Please open a background image and at least one GIF first."
             )
@@ -338,10 +363,8 @@ class GifOverlayApp:
 
         try:
             max_frames = max(len(g["frames"]) for g in self.loaded_gifs)
-
             output_frames = []
-
-            bg_rgba = self.bg_image.convert("RGBA")
+            bg_rgba = self.bg_original.convert("RGBA")
 
             for frame_idx in range(max_frames):
                 bg_copy = bg_rgba.copy()
@@ -351,15 +374,13 @@ class GifOverlayApp:
                     frame = frames[frame_idx % len(frames)]
                     frame_rgba = frame.convert("RGBA")
 
-                    resized_frame = frame_rgba.resize(
-                        (gif_data["width"], gif_data["height"]), Image.LANCZOS
-                    )
+                    orig_x = self.scale_display_to_original(gif_data["x"])
+                    orig_y = self.scale_display_to_original(gif_data["y"])
+                    orig_w = self.scale_display_to_original(gif_data["width"])
+                    orig_h = self.scale_display_to_original(gif_data["height"])
 
-                    bg_copy.paste(
-                        resized_frame,
-                        (gif_data["x"], gif_data["y"]),
-                        resized_frame,
-                    )
+                    resized_frame = frame_rgba.resize((orig_w, orig_h), Image.LANCZOS)
+                    bg_copy.paste(resized_frame, (orig_x, orig_y), resized_frame)
 
                 output_frames.append(bg_copy)
 
@@ -380,8 +401,6 @@ class GifOverlayApp:
 
 
 if __name__ == "__main__":
-    import os
-
     root = tk.Tk()
     root.geometry("800x600")
     app = GifOverlayApp(root)
